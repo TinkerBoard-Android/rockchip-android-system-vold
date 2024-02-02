@@ -122,6 +122,7 @@ class VolumeBase {
     virtual std::string getRootPath() const;
 
     std::ostream& operator<<(std::ostream& stream) const;
+    status_t setId(const std::string& id);
 
   protected:
     explicit VolumeBase(Type type);
@@ -133,7 +134,6 @@ class VolumeBase {
     virtual status_t doUnmount() = 0;
     virtual status_t doFormat(const std::string& fsType);
 
-    status_t setId(const std::string& id);
     status_t setPath(const std::string& path);
     status_t setInternalPath(const std::string& internalPath);
 
