@@ -50,7 +50,7 @@ namespace ntfs {
 
 static const char* kMkfsPath = "/system/bin/mkntfs";
 static const char* kFsckPath = "/system/bin/ntfsfix";
-static const char* kMountPath = "/system/bin/ntfs-3g";
+static const char* kMountPath = "/system/bin/ntfs-3g-compart";
 
 bool IsSupported() {
     return access(kMkfsPath, X_OK) == 0 && access(kFsckPath, X_OK) == 0 &&
