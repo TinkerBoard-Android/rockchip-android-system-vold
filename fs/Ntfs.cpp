@@ -93,9 +93,16 @@ status_t Mount(const std::string& source, const std::string& target, bool ro, bo
     int rc;
 
     auto mountData =
-        android::base::StringPrintf("utf8,uid=%d,gid=%d,fmask=%o,dmask=%o,shortname=mixed,nodev,"
+        android::base::StringPrintf("utf8,shortname=mixed,nodev,"
             "nosuid,dirsync,big_writes,noatime,delay_mtime=120%s",
-            ownerUid, ownerGid, permMask, permMask, (ro ? ",ro" : " "));
+            (ro ? ",ro" : " "));
+
+    auto warn =
+        android::base::StringPrintf("Skip settings permissions for NTFS, "
+            "executable: %s, ownerUid: %d, ownerGid: %d, permMask: %d", (executable ? "Y":"N"),
+            ownerUid, ownerGid, permMask);
+
+    LOG(WARNING) << warn;
 
     std::vector<std::string> cmd;
     cmd.push_back(kMountPath);
