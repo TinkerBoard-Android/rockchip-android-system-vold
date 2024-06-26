@@ -73,6 +73,9 @@ class PublicVolume : public VolumeBase {
     /* Whether to use sdcardfs for this volume */
     bool mUseSdcardFs;
 
+    /* Whether support aaos for public Volume */
+    bool mSupportAAOS;
+
     /* Filesystem type */
     std::string mFsType;
     /* Filesystem UUID */

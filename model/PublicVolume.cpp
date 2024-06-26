@@ -33,6 +33,7 @@
 #include <cutils/fs.h>
 #include <private/android_filesystem_config.h>
 #include <utils/Timers.h>
+#include <cutils/properties.h>
 
 #include <fcntl.h>
 #include <stdlib.h>
@@ -52,18 +53,38 @@ static const char* kSdcardFsPath = "/system/bin/sdcard";
 
 static const char* kAsecPath = "/mnt/secure/asec";
 
+static std::string mainPath;
+
 PublicVolume::PublicVolume(dev_t device) : VolumeBase(Type::kPublic), mDevice(device) {
     setId(StringPrintf("public:%u,%u", major(device), minor(device)));
     mDevPath = StringPrintf("/dev/block/vold/%s", getId().c_str());
     mFuseMounted = false;
     mUseSdcardFs = IsSdcardfsUsed();
+
+    char product[PROPERTY_VALUE_MAX];
+    property_get("ro.target.product", product, "");
+    char headless[PROPERTY_VALUE_MAX];
+    property_get("ro.fw.mu.headless_system_user", headless, "");
+    mSupportAAOS = false;
+    if(!strcmp(product, "car") && !strcmp(headless, "true")){
+        mSupportAAOS = true;
+        PLOG(WARNING)  << " PublicVolume mSupportAAOS = " << mSupportAAOS;
+    }
 }
 
 PublicVolume::~PublicVolume() {}
 
 status_t PublicVolume::readMetadata() {
     status_t res = ReadMetadataUntrusted(mDevPath, &mFsType, &mFsUuid, &mFsLabel);
-
+    if(mSupportAAOS){
+        int user_id = getMountUserId();
+        mFsUuid = StringPrintf("%s%d",mFsUuid.c_str(),user_id);
+        if(user_id == 10){
+            mainPath = mFsUuid;
+            PLOG(WARNING) << getId() << " record user 10 mainPath = " << mainPath;
+        }
+        PLOG(WARNING) << getId() << " update uuid to storagemanger = " << mFsUuid;
+    }
     auto listener = getListener();
     if (listener) listener->onVolumeMetadataChanged(getId(), mFsType, mFsUuid, mFsLabel);
 
@@ -103,8 +124,12 @@ status_t PublicVolume::doDestroy() {
 
 status_t PublicVolume::doMount() {
     bool isVisible = isVisibleForWrite();
+    int user_id = getMountUserId();
     readMetadata();
 
+    if(mSupportAAOS && user_id != 10 ){
+        PLOG(ERROR) << getId() << " ignore check for other user " << user_id;
+    }else{
     if (mFsType == "vfat" && vfat::IsSupported()) {
         if (vfat::Check(mDevPath)) {
             LOG(ERROR) << getId() << " failed filesystem check";
@@ -153,9 +178,12 @@ status_t PublicVolume::doMount() {
         LOG(ERROR) << getId() << " unsupported filesystem " << mFsType;
         return -EIO;
     }
+    }
 
     // Use UUID as stable name, if available
     std::string stableName = getId();
+    if(mSupportAAOS)
+        stableName = StringPrintf("%s%d",getId().c_str(),user_id);
     if (!mFsUuid.empty()) {
         stableName = mFsUuid;
     }
@@ -177,11 +205,18 @@ status_t PublicVolume::doMount() {
     }
 
     mRawPath = StringPrintf("/mnt/media_rw/%s", stableName.c_str());
+    if(mSupportAAOS && user_id > 10 )
+    {
+        mRawPath = StringPrintf("/mnt/media_rw/%s", mainPath.c_str());
+        LOG(ERROR) << " ---force set mRawPath to  " << mRawPath << " for user" << user_id;
+    }
 
     mSdcardFsDefault = StringPrintf("/mnt/runtime/default/%s", stableName.c_str());
     mSdcardFsRead = StringPrintf("/mnt/runtime/read/%s", stableName.c_str());
     mSdcardFsWrite = StringPrintf("/mnt/runtime/write/%s", stableName.c_str());
     mSdcardFsFull = StringPrintf("/mnt/runtime/full/%s", stableName.c_str());
+
+    LOG(ERROR) << " ---stableName= " << stableName << " mRawPath= " << mRawPath;
 
     setInternalPath(mRawPath);
     if (isVisible) {
@@ -190,38 +225,51 @@ status_t PublicVolume::doMount() {
         setPath(mRawPath);
     }
 
-    if (fs_prepare_dir(mRawPath.c_str(), 0700, AID_ROOT, AID_ROOT)) {
-        PLOG(ERROR) << getId() << " failed to create mount points";
-        return -errno;
+    if(mSupportAAOS){
+        if(user_id == 10 ){
+            if (fs_prepare_dir(mRawPath.c_str(), 0700, AID_ROOT, AID_ROOT)) {
+                PLOG(ERROR) << getId() << " failed to create mount points";
+                return -errno;
+            }
+        }
+    } else {
+        if (fs_prepare_dir(mRawPath.c_str(), 0700, AID_ROOT, AID_ROOT)) {
+            PLOG(ERROR) << getId() << " failed to create mount points";
+            return -errno;
+       }
     }
 
-    if (mFsType == "vfat") {
-        if (vfat::Mount(mDevPath, mRawPath, false, false, false, AID_ROOT,
-                        (isVisible ? AID_MEDIA_RW : AID_EXTERNAL_STORAGE), 0007, true)) {
-            PLOG(ERROR) << getId() << " failed to mount " << mDevPath;
-            return -EIO;
-        }
-    } else if (mFsType == "exfat") {
-        if (exfat::Mount(mDevPath, mRawPath, AID_ROOT,
-                         (isVisible ? AID_MEDIA_RW : AID_EXTERNAL_STORAGE), 0007)) {
-            PLOG(ERROR) << getId() << " failed to mount " << mDevPath;
-            return -EIO;
-        }
-    } else if (mFsType == "ntfs") {
-        if (ntfs::Mount(mDevPath, mRawPath, false, false, false, AID_ROOT,
-                        (isVisible ? AID_MEDIA_RW : AID_EXTERNAL_STORAGE), 0007, true)) {
-            PLOG(ERROR) << getId() << " nfts failed to mount " << mDevPath;
-            return -EIO;
-        }
-    } else if (mFsType == "ext4") {
-        if (ext4::Mount(mDevPath, mRawPath, false, false, true)) {
-            PLOG(ERROR) << getId() << " failed to mount " << mDevPath;
-            return -EIO;
-        }
-    } else if (mFsType == "f2fs") {
-        if (f2fs::Mount(mDevPath, mRawPath)) {
-            PLOG(ERROR) << getId() << " failed to mount " << mDevPath;
-             return -EIO;
+    if(mSupportAAOS && user_id != 10){
+        PLOG(ERROR) << getId() << " ignore really mount for other user " << user_id;
+    } else {
+        if (mFsType == "vfat") {
+            if (vfat::Mount(mDevPath, mRawPath, false, false, false, AID_ROOT,
+                            (isVisible ? AID_MEDIA_RW : AID_EXTERNAL_STORAGE), 0007, true)) {
+                PLOG(ERROR) << getId() << " failed to mount " << mDevPath;
+                return -EIO;
+            }
+        } else if (mFsType == "exfat") {
+            if (exfat::Mount(mDevPath, mRawPath, AID_ROOT,
+                             (isVisible ? AID_MEDIA_RW : AID_EXTERNAL_STORAGE), 0007)) {
+                PLOG(ERROR) << getId() << " failed to mount " << mDevPath;
+                return -EIO;
+            }
+        } else if (mFsType == "ntfs") {
+            if (ntfs::Mount(mDevPath, mRawPath, false, false, false, AID_ROOT,
+                            (isVisible ? AID_MEDIA_RW : AID_EXTERNAL_STORAGE), 0007, true)) {
+                PLOG(ERROR) << getId() << " nfts failed to mount " << mDevPath;
+                return -EIO;
+            }
+        } else if (mFsType == "ext4") {
+            if (ext4::Mount(mDevPath, mRawPath, false, false, true)) {
+                PLOG(ERROR) << getId() << " failed to mount " << mDevPath;
+                return -EIO;
+            }
+        } else if (mFsType == "f2fs") {
+            if (f2fs::Mount(mDevPath, mRawPath)) {
+                PLOG(ERROR) << getId() << " failed to mount " << mDevPath;
+                return -EIO;
+            }
         }
     }
 
@@ -301,9 +349,8 @@ status_t PublicVolume::doMount() {
 
     // We need to mount FUSE *after* sdcardfs, since the FUSE daemon may depend
     // on sdcardfs being up.
-    LOG(INFO) << "Mounting public fuse volume";
+    LOG(INFO) << "Mounting public fuse volume for uid= "<< user_id << " getInternalPath= "<< getInternalPath() << " stableName= "<<stableName;
     android::base::unique_fd fd;
-    int user_id = getMountUserId();
     int result = MountUserFuse(user_id, getInternalPath(), stableName, &fd);
 
     if (result != 0) {
@@ -382,7 +429,8 @@ status_t PublicVolume::doUnmount() {
         mSdcardFsFull.clear();
     }
     ForceUnmount(mRawPath);
-    rmdir(mRawPath.c_str());
+    if(strcmp(mRawPath.c_str(), "/mnt/media_rw/"))//mRawPath has value
+        rmdir(mRawPath.c_str());
     mRawPath.clear();
 
     return OK;

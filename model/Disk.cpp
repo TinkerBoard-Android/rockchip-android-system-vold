@@ -30,6 +30,7 @@
 #include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 #include <fscrypt/fscrypt.h>
+#include <cutils/properties.h>
 
 #include <fcntl.h>
 #include <inttypes.h>
@@ -172,20 +173,50 @@ status_t Disk::destroy() {
 }
 
 void Disk::createPublicVolume(dev_t device) {
-    auto vol = std::shared_ptr<VolumeBase>(new PublicVolume(device));
-    if (mJustPartitioned) {
-        LOG(DEBUG) << "Device just partitioned; silently formatting";
-        vol->setSilent(true);
-        vol->create();
-        vol->format("auto");
-        vol->destroy();
-        vol->setSilent(false);
-    }
+    char product[PROPERTY_VALUE_MAX];
+    char headless[PROPERTY_VALUE_MAX];
+    property_get("ro.target.product", product, "");
+    property_get("ro.fw.mu.headless_system_user", headless, "");
+    if (!strcmp(product, "car") && !strcmp(headless, "true")) {
+       auto vol_manager = VolumeManager::Instance();
+       for (userid_t user : vol_manager->getStartedUsers()) {
+            if(user == 0 )//ignore user 0
+            {
+                LOG(WARNING) << "createPublicVolume ignore user0 ";
+                continue;
+            }
+            auto vol = std::shared_ptr<VolumeBase>(new PublicVolume(device));
+            if (mJustPartitioned) {
+               LOG(DEBUG) << "Device just partitioned; silently formatting";
+               vol->setSilent(true);
+               vol->create();
+               vol->format("auto");
+               vol->destroy();
+               vol->setSilent(false);
+            }
+            vol->setId(StringPrintf("%s%d",vol->getId().c_str(),user));
+            LOG(WARNING) << "createPublicVolume reset id to " << vol->getId();
+            mVolumes.push_back(vol);
+            vol->setDiskId(getId());
+            vol->setMountUserId(user);
+            vol->create();
+       }
+    }else{
+       auto vol = std::shared_ptr<VolumeBase>(new PublicVolume(device));
+       if (mJustPartitioned) {
+           LOG(DEBUG) << "Device just partitioned; silently formatting";
+           vol->setSilent(true);
+           vol->create();
+           vol->format("auto");
+           vol->destroy();
+           vol->setSilent(false);
+       }
 
-    mVolumes.push_back(vol);
-    vol->setDiskId(getId());
-    vol->setEventPath(mEventPath);
-    vol->create();
+       mVolumes.push_back(vol);
+       vol->setDiskId(getId());
+       vol->setMountUserId(0);
+       vol->create();
+    }
 }
 
 void Disk::createPrivateVolume(dev_t device, const std::string& partGuid) {
