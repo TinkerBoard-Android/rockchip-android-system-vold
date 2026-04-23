@@ -20,6 +20,10 @@
 #include <string.h>
 
 #include <android-base/logging.h>
+//-----rk-code--------
+#include <android-base/properties.h>
+#include <cutils/properties.h>
+//--------------------
 
 #include <sysutils/NetlinkEvent.h>
 #include "NetlinkHandler.h"
@@ -44,5 +48,19 @@ void NetlinkHandler::onEvent(NetlinkEvent* evt) {
 
     if (std::string(subsys) == "block") {
         vm->handleBlockEvent(evt);
+    //-----rk-code--------
+    } else if (android::base::GetBoolProperty("ro.rockchip.vehicle.mos", false) && std::string(subsys) == "platform") {
+        const char* rebootParam = evt->findParam("REBOOT");
+        const char* shutdownParam = evt->findParam("OFF");
+        std::string rebootDetails(rebootParam ? rebootParam : "");
+        std::string shutdownDetails(shutdownParam ? shutdownParam : "");
+        if (shutdownDetails == "os0-os1") {
+            LOG(WARNING) << "MOS,Linux request Android to shutdown!!!";
+            property_set("sys.powerctl", "shutdown");
+        }else if (rebootDetails == "os0-os1") {
+	    LOG(WARNING) << "MOS,Linux request Android to reboot!!!";
+            property_set("sys.powerctl", "reboot");
+        }
+    //--------------------
     }
 }
